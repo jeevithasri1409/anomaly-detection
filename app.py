@@ -47,6 +47,46 @@ def run(df):
     return X, err, (time.perf_counter() - start) / len(df) * 1000
 
 
+def get_db():
+    """One Supabase client per browser session; None when secrets are not configured."""
+    try:
+        cfg = st.secrets["supabase"]
+    except Exception:
+        return None
+    if "db" not in st.session_state:
+        from supabase import create_client
+        st.session_state.db = create_client(cfg["url"], cfg["key"])
+    return st.session_state.db
+
+
+def login_page(db):
+    st.title("🛡️ NetGuard")
+    log_in, sign_up = st.tabs(["Log in", "Sign up"])
+    with log_in:
+        email = st.text_input("Email", key="li_email")
+        password = st.text_input("Password", type="password", key="li_pw")
+        if st.button("Log in"):
+            try:
+                st.session_state.user = db.auth.sign_in_with_password(
+                    {"email": email, "password": password}).user.email
+                st.rerun()
+            except Exception:
+                st.error("Wrong email or password.")
+    with sign_up:
+        email = st.text_input("Email", key="su_email")
+        password = st.text_input("Password (min 6 characters)", type="password", key="su_pw")
+        if st.button("Create account"):
+            try:
+                res = db.auth.sign_up({"email": email, "password": password})
+                if res.session:
+                    st.session_state.user = res.user.email
+                    st.rerun()
+                st.success("Account created. Check your email to confirm, then log in.")
+            except Exception as e:
+                st.error(f"Could not sign up: {e}")
+    st.caption("File names and result counts of uploads are logged. File contents are never stored.")
+
+
 def bars(series, color):
     d = series.rename("value").rename_axis("feature").reset_index()
     return alt.Chart(d).mark_bar(color=color).encode(
@@ -60,15 +100,41 @@ def top(series, n=8):
 model, art = load_model()
 tau = art["threshold"]
 
+db = get_db()
+user = st.session_state.get("user")
+if db and not user:
+    login_page(db)
+    st.stop()
+is_admin = bool(db) and user == st.secrets["supabase"].get("admin_email")
+
 with st.sidebar:
     st.title("🛡️ NetGuard")
     st.caption("Self-Supervised IDS")
+    if db:
+        st.caption(f"Logged in as {user}")
+        if st.button("Log out"):
+            db.auth.sign_out()
+            st.session_state.clear()
+            st.rerun()
+    admin_view = is_admin and st.radio("View", ["Dashboard", "Admin: upload log"]) != "Dashboard"
     file = st.file_uploader("Upload traffic CSV (UNSW-NB15 columns)", type="csv")
     mult = st.slider("Anomaly threshold (× τ)", 0.5, 3.0, 1.0, 0.05)
     top_k = st.selectbox("Top-K alerts to explain", [5, 10, 20], index=1)
     explain_on = st.toggle("Run SHAP & LIME")
     st.caption(f"Base τ = {tau:.4f} (95th percentile of normal validation error)")
     st.success("Model: Autoencoder (self-supervised)")
+
+if admin_view:
+    st.title("Upload log")
+    log = pd.DataFrame(db.table("uploads").select("*").order("created_at", desc=True).limit(500).execute().data)
+    if log.empty:
+        st.info("No uploads yet.")
+    else:
+        a, b = st.columns(2)
+        a.metric("Total uploads", len(log))
+        b.metric("Unique users", log.user_email.nunique())
+        st.dataframe(log, width="stretch", hide_index=True)
+    st.stop()
 
 if file:
     try:
@@ -91,6 +157,14 @@ if missing:
 X, err, ms = run(df)
 thr = tau * mult
 flag, high = err > thr, err > 3 * thr
+
+if db and file and (file.name, file.size) not in st.session_state.setdefault("logged", set()):
+    st.session_state.logged.add((file.name, file.size))
+    try:
+        db.table("uploads").insert({"user_email": user, "file_name": file.name,
+                                    "rows": len(df), "anomalies": int(flag.sum())}).execute()
+    except Exception:
+        st.warning("Could not write the upload log.")
 
 st.title("Self-Supervised Anomaly Detection in Network Traffic")
 k = st.columns(4)
