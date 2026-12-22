@@ -13,6 +13,25 @@ from explain import lime_explain, names, shap_explain
 
 st.set_page_config("NetGuard", "🛡️", layout="wide")
 
+st.markdown("""
+<style>
+.stApp {background: radial-gradient(circle at 15% 0%, #18284a 0%, #0b1220 60%); color: #e6edf7;}
+.stApp p, .stApp label, .stApp h2, .stApp h3 {color: #e6edf7;}
+h1 {background: linear-gradient(90deg, #7cc4ff, #b69cff); -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent; filter: drop-shadow(0 8px 14px rgba(124,196,255,.3));}
+[data-testid="stMetric"], [data-testid="stVegaLiteChart"], [data-testid="stDataFrame"] {
+    background: linear-gradient(145deg, #1d2b48, #111a2c); border: 1px solid rgba(255,255,255,.09);
+    border-radius: 16px; padding: 16px;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.1), 0 10px 20px rgba(0,0,0,.45), 0 26px 50px rgba(0,0,0,.35);
+    transform: perspective(900px); transition: transform .25s ease, box-shadow .25s ease;}
+[data-testid="stMetric"]:hover {
+    transform: perspective(900px) rotateX(6deg) translateY(-8px);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.15), 0 18px 30px rgba(0,0,0,.5), 0 40px 70px rgba(74,163,255,.18);}
+[data-testid="stVegaLiteChart"]:hover {transform: perspective(900px) rotateX(2deg) translateY(-5px);}
+section[data-testid="stSidebar"] {background: #0d1526; box-shadow: 10px 0 30px rgba(0,0,0,.55);}
+</style>
+""", unsafe_allow_html=True)
+
 
 @st.cache_resource
 def load_model():
