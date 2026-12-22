@@ -8,7 +8,7 @@ import pandas as pd
 import streamlit as st
 from tensorflow import keras
 
-from common import features, score
+from common import features, report, score
 from explain import lime_explain, names, shap_explain
 
 st.set_page_config("NetGuard", "🛡️", layout="wide")
@@ -71,11 +71,21 @@ with st.sidebar:
     st.success("Model: Autoencoder (self-supervised)")
 
 if file:
-    df = pd.read_csv(file)
+    try:
+        df = pd.read_csv(file)
+    except Exception:
+        st.error("Could not read this file. Please upload a CSV.")
+        st.stop()
 elif Path("sample.csv").exists():
     df = pd.read_csv("sample.csv")
     st.info("Showing the bundled 500-flow sample. Upload a CSV in the sidebar to analyse your own.")
 else:
+    st.stop()
+
+missing = sorted(set(art["prep"].feature_names_in_) - set(df.columns))
+if missing:
+    st.error("This does not look like a UNSW-NB15 CSV. Missing columns: "
+             + ", ".join(missing[:8]) + (" ..." if len(missing) > 8 else ""))
     st.stop()
 
 X, err, ms = run(df)
@@ -88,6 +98,18 @@ k[0].metric("Total flows analysed", f"{len(df):,}")
 k[1].metric("Anomalies flagged", f"{flag.sum():,}", f"{flag.mean():.1%} of traffic", delta_color="off")
 k[2].metric("High-risk alerts", f"{high.sum():,}", "error > 3 × threshold", delta_color="off")
 k[3].metric("Avg inference time", f"{ms:.3f} ms/flow")
+
+if "label" in df:
+    st.subheader("Model performance on this file")
+    try:
+        r = report(df["label"], flag.astype(int), err)
+        cols = st.columns(6)
+        for col, (name, key) in zip(cols, [("Accuracy", "accuracy"), ("Precision", "precision"),
+                                           ("Recall", "recall"), ("F1", "f1"),
+                                           ("False alarm rate", "false_alarm_rate"), ("ROC-AUC", "roc_auc")]):
+            col.metric(name, f"{r[key]:.3f}" if key == "roc_auc" else f"{r[key]:.2%}")
+    except ValueError:
+        st.warning("Performance needs both normal and attack rows in the file.")
 
 st.subheader("Anomaly timeline")
 t = pd.DataFrame({"flow": np.arange(len(err)), "error": err})
