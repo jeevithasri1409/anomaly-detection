@@ -1,0 +1,114 @@
+import time
+from pathlib import Path
+
+import altair as alt
+import joblib
+import numpy as np
+import pandas as pd
+import streamlit as st
+from tensorflow import keras
+
+from common import features, score
+from explain import lime_explain, names, shap_explain
+
+st.set_page_config("NetGuard", "🛡️", layout="wide")
+
+
+@st.cache_resource
+def load_model():
+    return keras.models.load_model("autoencoder.keras"), joblib.load("artifacts.joblib")
+
+
+@st.cache_data(show_spinner="Scoring flows...")
+def run(df):
+    model, art = load_model()
+    X = art["prep"].transform(features(df)).astype("float32")
+    start = time.perf_counter()
+    err = score(model, X)
+    return X, err, (time.perf_counter() - start) / len(df) * 1000
+
+
+def bars(series, color):
+    d = series.rename("value").rename_axis("feature").reset_index()
+    return alt.Chart(d).mark_bar(color=color).encode(
+        x="value:Q", y=alt.Y("feature:N", sort="-x", title=None), tooltip=["feature", "value"])
+
+
+def top(series, n=8):
+    return series.reindex(series.abs().nlargest(n).index)
+
+
+model, art = load_model()
+tau = art["threshold"]
+
+with st.sidebar:
+    st.title("🛡️ NetGuard")
+    st.caption("Self-Supervised IDS")
+    file = st.file_uploader("Upload traffic CSV (UNSW-NB15 columns)", type="csv")
+    mult = st.slider("Anomaly threshold (× τ)", 0.5, 3.0, 1.0, 0.05)
+    top_k = st.selectbox("Top-K alerts to explain", [5, 10, 20], index=1)
+    explain_on = st.toggle("Run SHAP & LIME")
+    st.caption(f"Base τ = {tau:.4f} (95th percentile of normal validation error)")
+    st.success("Model: Autoencoder (self-supervised)")
+
+if file:
+    df = pd.read_csv(file)
+elif Path("sample.csv").exists():
+    df = pd.read_csv("sample.csv")
+    st.info("Showing the bundled 500-flow sample. Upload a CSV in the sidebar to analyse your own.")
+else:
+    st.stop()
+
+X, err, ms = run(df)
+thr = tau * mult
+flag, high = err > thr, err > 3 * thr
+
+st.title("Self-Supervised Anomaly Detection in Network Traffic")
+k = st.columns(4)
+k[0].metric("Total flows analysed", f"{len(df):,}")
+k[1].metric("Anomalies flagged", f"{flag.sum():,}", f"{flag.mean():.1%} of traffic", delta_color="off")
+k[2].metric("High-risk alerts", f"{high.sum():,}", "error > 3 × threshold", delta_color="off")
+k[3].metric("Avg inference time", f"{ms:.3f} ms/flow")
+
+st.subheader("Anomaly timeline")
+t = pd.DataFrame({"flow": np.arange(len(err)), "error": err})
+t = t.loc[t.groupby(t.flow // max(1, len(t) // 1500)).error.idxmax()]
+line = alt.Chart(t).mark_line(color="#4aa3ff").encode(
+    x=alt.X("flow:Q", title="Flow index (row order)"), y=alt.Y("error:Q", title="Reconstruction error"))
+rule = alt.Chart(pd.DataFrame({"y": [thr]})).mark_rule(color="#ff5c5c", strokeDash=[6, 4]).encode(y="y:Q")
+st.altair_chart(line + rule, width="stretch")
+
+st.subheader("Alert triage queue")
+alerts = df.assign(error=err)[flag].sort_values("error", ascending=False)
+if alerts.empty:
+    st.success("No anomalies at this threshold.")
+    st.stop()
+alerts.insert(0, "risk", np.where(high[alerts.index], "HIGH", "MEDIUM"))
+show = ["risk"] + [c for c in ["id", "proto", "service", "state"] if c in alerts] + ["error"]
+st.dataframe(alerts[show].head(100), width="stretch", hide_index=True)
+
+st.subheader("Explainable AI deep-dive")
+pick = st.selectbox("Flow to explain", alerts.index[:top_k],
+                    format_func=lambda i: f"Flow {df['id'][i] if 'id' in df else i} · error {err[i]:.3f}")
+x = X[[pick]]
+fn = names(art["prep"])
+bg = art["background"]
+base = np.mean((bg - model.predict(bg, verbose=0)) ** 2, axis=0)
+per = (x[0] - model.predict(x, verbose=0)[0]) ** 2
+ratio = pd.Series(per / (base + 1e-8), index=fn).nlargest(8)
+
+c1, c2, c3 = st.columns(3)
+if explain_on:
+    with st.spinner("Computing SHAP and LIME..."):
+        shap_s = top(pd.Series(shap_explain(model, art, x)))
+        lime_s = top(pd.Series(lime_explain(model, art, x)))
+    overlap = len(set(shap_s.abs().nlargest(5).index) & set(lime_s.abs().nlargest(5).index))
+    st.caption(f"SHAP vs LIME agreement: {overlap}/5 of the top features match")
+    c1.markdown("**SHAP attribution**")
+    c1.altair_chart(bars(shap_s, "#ff6b6b"), width="stretch")
+    c2.markdown("**LIME local explanation**")
+    c2.altair_chart(bars(lime_s, "#ffb347"), width="stretch")
+else:
+    c1.info("Turn on **Run SHAP & LIME** in the sidebar.")
+c3.markdown("**Per-feature reconstruction error (× normal baseline)**")
+c3.altair_chart(bars(ratio.round(1), "#4aa3ff"), width="stretch")
